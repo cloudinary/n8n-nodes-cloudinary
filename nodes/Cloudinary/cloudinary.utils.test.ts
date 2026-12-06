@@ -672,6 +672,13 @@ describe('buildAnalyticsSignature', () => {
 		// A 3-digit component overflows the 2-digit-per-part budget.
 		expect(buildAnalyticsSignature({ sdkVersion: '1.2.300', techVersion: '20.11' })).toBe('E');
 	});
+
+	it("returns 'E' when a packed version needs more than its bit budget", () => {
+		// 0.3.27 packs to 270300, which needs 19 bits; 3 parts allow 18.
+		expect(buildAnalyticsSignature({ sdkVersion: '0.3.27', techVersion: '22.12' })).toBe('E');
+		// Node 22.41 packs to 4122, which needs 13 bits; 2 parts allow 12.
+		expect(buildAnalyticsSignature({ sdkVersion: '0.3.0', techVersion: '22.41' })).toBe('E');
+	});
 });
 
 describe('joinTransformation', () => {

@@ -112,7 +112,8 @@ const ANALYTICS_NO_FEATURE = '0';
  * Pack a dotted version into the spec's base64. `parts` = leading components kept
  * (3 → SDK semver, 2 → platform major.minor): each padded to 2 digits, reversed
  * (patch→major), packed into `parts*6` bits, split into 6-bit symbols. Throws on a
- * >2-digit part (caller maps to the `E` sentinel). E.g. `1.24.0`→`Alh`, `12`→`AM`.
+ * >2-digit part or a packed value wider than `parts*6` bits, e.g. patch ≥ 27 (caller
+ * maps to the `E` sentinel). E.g. `1.24.0`→`Alh`, `12`→`AM`.
  */
 const encodeAnalyticsVersion = (version: string, parts: number): string => {
 	const components = version.split('.').slice(0, parts);
@@ -123,6 +124,7 @@ const encodeAnalyticsVersion = (version: string, parts: number): string => {
 	});
 	const packed = Number(padded.reverse().join(''));
 	const binary = packed.toString(2).padStart(parts * 6, '0');
+	if (binary.length > parts * 6) throw new Error(`Version too large to encode: "${version}"`);
 	const symbols = binary.match(/.{6}/g) ?? [];
 	return symbols.map((sixBits) => ANALYTICS_BASE64[parseInt(sixBits, 2)]).join('');
 };
