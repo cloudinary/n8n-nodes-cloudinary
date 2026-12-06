@@ -240,8 +240,8 @@ describe('generate:textToImage', () => {
 		const rateLimitedBody = {
 			error: {
 				category: 'rate_limit_error',
-				code: 'MG_00429',
-				message: 'Daily generation limit exceeded',
+				code: 'MG_00602',
+				message: 'Generation limit exceeded',
 			},
 			limits: {
 				addons_quota: [{ type: 'image_generation', used_by_request: 1, remaining: 0, limit: 50 }],
@@ -260,8 +260,15 @@ describe('generate:textToImage', () => {
 			const err = await textToImage(ctx, 0, testCreds).catch((e) => e);
 
 			expect(err).toBeInstanceOf(NodeApiError);
-			expect(err.message).toBe('MG_00429: Daily generation limit exceeded');
-			expect(err.description).toContain('0 of 50 quota units remaining');
+			expect(err.message).toBe('MG_00602: Generation limit exceeded');
+			expect(err.description).toContain('0 of 50 credits remaining');
+			expect(err.description).toContain('This is not a rate limit');
+			expect(err.description).not.toContain('Retry later');
+			expect(err.context.mediaGeneration).toEqual({
+				code: 'MG_00602',
+				request_id: 'req-429',
+				credits_exhausted: true,
+			});
 			expect(err.description).toContain('Request ID: req-429');
 			expect(err.httpCode).toBe('429');
 		});
@@ -278,10 +285,28 @@ describe('generate:textToImage', () => {
 
 			const err = await textToImage(ctx, 0, testCreds).catch((e) => e);
 
-			expect(err.message).toBe('MG_00429: Daily generation limit exceeded');
+			expect(err.message).toBe('MG_00602: Generation limit exceeded');
 			expect(err.description).toContain(`[blocking] ${CREDITS_USED_UP_NOTICE.text}`);
 			expect(err.description).not.toContain('Retry later');
 			expect(err.description).toContain('Request ID: req-429');
+		});
+
+		it('does not call a spec-shaped 429 with credits left a credit wall', async () => {
+			const { ctx, http } = makeCtx({ params: { prompt: 'x' } });
+			const body = {
+				error: { category: 'rate_limit_error', code: 'MG_00429', message: 'Too many requests' },
+				request_id: 'req-rl',
+			};
+			const httpError = Object.assign(new Error('Request failed with status code 429'), {
+				response: { status: 429, data: body },
+			});
+			http.mockRejectedValue(new NodeApiError(ctx.getNode(), httpError as never));
+
+			const err = await textToImage(ctx, 0, testCreds).catch((e) => e);
+
+			expect(err.description).toContain('Wait a moment and retry');
+			expect(err.description).not.toContain('credits');
+			expect(err.context.mediaGeneration.credits_exhausted).toBe(false);
 		});
 
 		it('attributes the error to the failing item', async () => {

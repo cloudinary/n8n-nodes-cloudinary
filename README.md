@@ -70,7 +70,12 @@ Uses the Cloudinary [Image Generation API](https://cloudinary.com/documentation/
 
 **Sync vs. async.** By default the node waits for the image. Turn on *Options → Async* to return immediately with a `task_id` and `status`; then either poll with **Get Generation Task** (e.g. behind a Wait node) or set a *Notification URL* (such as an n8n Webhook trigger) to be called when it completes. A completed task returns the same per-image items as a synchronous generation. A failed task raises an error, so *Continue On Fail* and the error output handle it.
 
-**Errors** carry the API's error code (e.g. `MG_00429`), a hint, and the `request_id` for support. A `429` usually means the add-on's generation quota is used up — the error then shows how much quota remains — but it can also be short-term rate limiting, in which case n8n's generic error is shown. Credit use varies by model and resolution; each result reports credits used and remaining under `limits`.
+**Errors** carry the API's error code (e.g. `MG_00602`), a hint, and the `request_id` for support. Credit use varies by model and resolution; each result reports credits used and remaining under `limits`.
+
+**Out of credits (`429`, `MG_00602`).** Image generation answers `429` when the account's Image Generation credits are used up. It is **not** a rate limit: retrying — or a scheduled workflow running again an hour later — returns the same error until credits are added on the [plans page](https://console.cloudinary.com/app/image/generation/plans). Two things help in workflows that generate on a schedule or over many items:
+
+- With *Continue On Fail* on, once one item hits the credit wall the node fails the remaining generate items in that run **without calling the API**, each marked `skipped: true`.
+- Error items under *Continue On Fail* carry `code`, `http_code`, `description`, `request_id`, `notices` and `credits_exhausted`, so an IF node on `{{ $json.credits_exhausted }}` can alert you (email, Slack, …) or stop the schedule instead of failing silently every run. Avoid n8n's *Retry On Fail* for this error — it repeats a request that cannot succeed.
 
 ### Video Player (Widget)
 

@@ -390,6 +390,42 @@ export const extractMediaGenerationError = (
 	return { status, body };
 };
 
+// ── Credit wall ──
+
+/**
+ * `MG_00602` — the 429 the service returns when the account's Image Generation
+ * credits are used up (`RateLimitedExample` in the spec). Despite the status and the
+ * `rate_limit_error` category it is NOT a rate limit: the generate endpoints have no
+ * request-rate limiter, so the same request fails the same way until credits are
+ * added; a scheduled workflow that keeps firing after the wall only piles up
+ * failed runs.
+ */
+export const CREDITS_EXHAUSTED_CODE = 'MG_00602';
+
+/** Where the account adds credits or changes plan (the URL the service itself links). */
+export const IMAGE_GENERATION_PLANS_URL = 'https://console.cloudinary.com/app/image/generation/plans';
+
+/** True when a response is the credit wall rather than a transient failure. */
+export const isCreditsExhausted = (
+	status: number | undefined,
+	body: MediaGenerationErrorResponse | undefined,
+): boolean =>
+	status === 429 &&
+	(body?.error?.code === CREDITS_EXHAUSTED_CODE ||
+		(body?.limits?.addons_quota ?? []).some((q) => q?.remaining === 0));
+
+/**
+ * Machine-readable error fields, kept on `NodeApiError.context.mediaGeneration` so
+ * *Continue On Fail* can emit them (see `errorItemJson`) and a workflow can branch on
+ * `credits_exhausted` instead of parsing the message.
+ */
+export interface MediaGenerationErrorDetails {
+	code?: string;
+	request_id?: string;
+	notices?: Notices;
+	credits_exhausted: boolean;
+}
+
 /** Actionable next step per status, for the error's description. */
 const hintFor = (
 	status: number | undefined,
@@ -403,12 +439,19 @@ const hintFor = (
 		case 404:
 			return 'The task or reference asset was not found. Task IDs expire; reference assets must exist in this product environment.';
 		case 429: {
+			if (!isCreditsExhausted(status, body)) {
+				return 'Too many requests. Wait a moment and retry.';
+			}
 			const quota = body?.limits?.addons_quota?.[0];
 			const usage =
 				quota && quota.remaining !== null && quota.limit !== null
-					? ` (${quota.remaining} of ${quota.limit} quota units remaining)`
+					? ` (${quota.remaining} of ${quota.limit} credits remaining)`
 					: '';
-			return `Generation quota or rate limit exceeded${usage}. Retry later or upgrade the Image Generation add-on.`;
+			return (
+				`Image Generation credits are used up${usage}. This is not a rate limit: retrying, ` +
+				'or a scheduled workflow running again, returns this same error until credits are added. ' +
+				`Add credits or change plan at ${IMAGE_GENERATION_PLANS_URL}`
+			);
 		}
 		case 502:
 			return 'The selected model is temporarily unavailable. Retry, or pick a different model.';
@@ -435,6 +478,13 @@ const toNodeApiError = (ctx: IExecuteFunctions, i: number, error: unknown): Node
 			? error
 			: new NodeApiError(ctx.getNode(), error as JsonObject, { itemIndex: i });
 	nodeError.context.itemIndex = i;
+	const details: MediaGenerationErrorDetails = {
+		...(apiError?.code ? { code: apiError.code } : {}),
+		...(body?.request_id ? { request_id: body.request_id } : {}),
+		...(body?.notices?.length ? { notices: body.notices } : {}),
+		credits_exhausted: isCreditsExhausted(status, body),
+	};
+	nodeError.context.mediaGeneration = details as unknown as JsonObject;
 	if (!apiError?.message) {
 		// Not a spec-shaped error body (network failure, plain-text 429, proxy page, …) — keep n8n's own.
 		return nodeError;
@@ -452,4 +502,42 @@ const toNodeApiError = (ctx: IExecuteFunctions, i: number, error: unknown): Node
 	nodeError.message = apiError.code ? `${apiError.code}: ${apiError.message}` : apiError.message;
 	nodeError.description = description || null;
 	return nodeError;
+};
+
+/** The credit-wall details on an error `toNodeApiError` produced, if any. */
+export const creditsExhaustedDetails = (
+	error: unknown,
+): MediaGenerationErrorDetails | undefined => {
+	const details = (error as NodeApiError | undefined)?.context?.mediaGeneration as
+		| MediaGenerationErrorDetails
+		| undefined;
+	return details?.credits_exhausted ? details : undefined;
+};
+
+/**
+ * The error for an item skipped because an earlier item in the same execution hit the
+ * credit wall. No request is sent: the answer would be the same 429, and each wasted
+ * call is one more failed run. Carries the same details, plus
+ * `skipped: true`, so Continue On Fail output reads the same either way.
+ */
+export const creditsExhaustedSkipError = (
+	ctx: IExecuteFunctions,
+	i: number,
+	prior: MediaGenerationErrorDetails,
+): NodeApiError => {
+	const message = `${CREDITS_EXHAUSTED_CODE}: Image Generation credits are used up`;
+	const error = new NodeApiError(
+		ctx.getNode(),
+		{ message } as JsonObject,
+		{
+			message,
+			description:
+				'Skipped without calling the API: an earlier item in this run hit the credit wall. ' +
+				`Add credits or change plan at ${IMAGE_GENERATION_PLANS_URL}`,
+			httpCode: '429',
+			itemIndex: i,
+		},
+	);
+	error.context.mediaGeneration = { ...prior, skipped: true } as unknown as JsonObject;
+	return error;
 };

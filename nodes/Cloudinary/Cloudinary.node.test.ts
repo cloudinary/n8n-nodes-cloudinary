@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { IDataObject } from 'n8n-workflow';
+import { NodeApiError, type IDataObject } from 'n8n-workflow';
 import { Cloudinary } from './Cloudinary.node';
 import { makeCtx } from './operations/testHelpers';
 
@@ -48,5 +48,97 @@ describe('Cloudinary.execute dispatch', () => {
 		expect(http).toHaveBeenCalledTimes(3);
 		expect(out).toHaveLength(3);
 		expect(out.map((r) => r.pairedItem)).toEqual([0, 1, 2]);
+	});
+});
+
+describe('Image Generation credit wall', () => {
+	const WALL_BODY = {
+		error: { category: 'rate_limit_error', code: 'MG_00602', message: 'Generation limit exceeded' },
+		limits: { addons_quota: [{ type: 'image_generation', used_by_request: 0, remaining: 0, limit: 50 }] },
+		notices: [{ severity: 'blocking', text: 'Your Image Generation credits are used up (50 of 50).' }],
+		request_id: 'req-wall',
+	};
+	const THREE = [{ json: {} }, { json: {} }, { json: {} }] as IDataObject[] as never;
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	const wallError = (ctx: any) =>
+		new NodeApiError(
+			ctx.getNode(),
+			Object.assign(new Error('Request failed with status code 429'), {
+				response: { status: 429, data: WALL_BODY },
+			}) as never,
+		);
+
+	it('skips the remaining generate items without calling the API', async () => {
+		const { ctx, http } = makeCtx({
+			params: { resource: 'generate', operation: 'textToImage', prompt: 'x' },
+			items: THREE,
+			continueOnFail: true,
+		});
+		http.mockRejectedValueOnce(wallError(ctx));
+
+		const [out] = await node.execute.call(ctx);
+
+		expect(http).toHaveBeenCalledTimes(1);
+		expect(out).toHaveLength(3);
+		expect(out.map((r) => r.pairedItem)).toEqual([0, 1, 2]);
+		expect(out[0].json).toMatchObject({
+			error: 'MG_00602: Generation limit exceeded',
+			code: 'MG_00602',
+			http_code: '429',
+			request_id: 'req-wall',
+			notices: WALL_BODY.notices,
+			credits_exhausted: true,
+		});
+		expect(out[0].json).not.toHaveProperty('skipped');
+		for (const item of out.slice(1)) {
+			expect(item.json).toMatchObject({
+				code: 'MG_00602',
+				http_code: '429',
+				credits_exhausted: true,
+				skipped: true,
+			});
+			expect(item.json.description).toContain('Skipped without calling the API');
+		}
+	});
+
+	it('keeps calling the API after an error that is not the credit wall', async () => {
+		const { ctx, http } = makeCtx({
+			params: { resource: 'generate', operation: 'textToImage', prompt: 'x' },
+			items: THREE,
+			continueOnFail: true,
+		});
+		http.mockRejectedValueOnce(new Error('boom'));
+
+		const [out] = await node.execute.call(ctx);
+
+		expect(http).toHaveBeenCalledTimes(3);
+		expect(out[0].json).toMatchObject({ error: 'boom', credits_exhausted: false });
+	});
+
+	it('still polls tasks after the wall: Get Generation Task spends no credits', async () => {
+		const { ctx, http } = makeCtx({
+			params: { resource: 'generate', operation: 'getTask', task_id: 'abc123' },
+			items: THREE,
+			continueOnFail: true,
+		});
+		http.mockRejectedValueOnce(wallError(ctx));
+
+		await node.execute.call(ctx);
+
+		expect(http).toHaveBeenCalledTimes(3);
+	});
+
+	it('throws the wall error as before without Continue On Fail', async () => {
+		const { ctx, http } = makeCtx({
+			params: { resource: 'generate', operation: 'textToImage', prompt: 'x' },
+			items: THREE,
+		});
+		http.mockRejectedValueOnce(wallError(ctx));
+
+		const err = await node.execute.call(ctx).catch((e) => e);
+
+		expect(err).toBeInstanceOf(NodeApiError);
+		expect(err.message).toBe('MG_00602: Generation limit exceeded');
+		expect(http).toHaveBeenCalledTimes(1);
 	});
 });
