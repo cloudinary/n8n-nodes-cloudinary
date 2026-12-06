@@ -72,7 +72,7 @@ Uses the Cloudinary [Image Generation API](https://cloudinary.com/documentation/
 
 **Errors** carry the API's error code (e.g. `MG_00602`), a hint, and the `request_id` for support. Credit use varies by model and resolution; each result reports credits used and remaining under `limits`.
 
-**Out of credits (`429`, `MG_00602`).** Image generation answers `429` when the account's Image Generation credits are used up. It is **not** a rate limit: retrying — or a scheduled workflow running again an hour later — returns the same error until credits are added on the [plans page](https://console.cloudinary.com/app/image/generation/plans). Two things help in workflows that generate on a schedule or over many items:
+**Out of credits (`MG_00602`).** Image generation answers `429` (or `402 Payment Required`) when the account's Image Generation credits are used up. It is **not** a rate limit: retrying — or a scheduled workflow running again an hour later — returns the same error until credits are added on the [plans page](https://console.cloudinary.com/app/image/generation/plans). Two things help in workflows that generate on a schedule or over many items:
 
 - With *Continue On Fail* on, once one item hits the credit wall the node fails the remaining generate items in that run **without calling the API**, each marked `skipped: true`.
 - Error items under *Continue On Fail* carry `code`, `http_code`, `description`, `request_id`, `notices` and `credits_exhausted`, so an IF node on `{{ $json.credits_exhausted }}` can alert you (email, Slack, …) or stop the schedule instead of failing silently every run. Avoid n8n's *Retry On Fail* for this error — it repeats a request that cannot succeed.

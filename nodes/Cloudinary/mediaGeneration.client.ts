@@ -405,13 +405,17 @@ export const CREDITS_EXHAUSTED_CODE = 'MG_00602';
 /** Where the account adds credits or changes plan (the URL the service itself links). */
 export const IMAGE_GENERATION_PLANS_URL = 'https://console.cloudinary.com/app/image/generation/plans';
 
-/** True when a response is the credit wall rather than a transient failure. */
+/**
+ * True when a response is the credit wall rather than a transient failure. Keyed on
+ * the code first, so it holds whichever status the service sends it with: 429 today,
+ * 402 Payment Required if the service moves the wall off the retry-later status.
+ */
 export const isCreditsExhausted = (
 	status: number | undefined,
 	body: MediaGenerationErrorResponse | undefined,
 ): boolean =>
-	status === 429 &&
-	(body?.error?.code === CREDITS_EXHAUSTED_CODE ||
+	body?.error?.code === CREDITS_EXHAUSTED_CODE ||
+	((status === 429 || status === 402) &&
 		(body?.limits?.addons_quota ?? []).some((q) => q?.remaining === 0));
 
 /**
@@ -438,8 +442,10 @@ const hintFor = (
 			return 'The account may not have the Image Generation add-on enabled, or the credential lacks read permission on a reference asset.';
 		case 404:
 			return 'The task or reference asset was not found. Task IDs expire; reference assets must exist in this product environment.';
+		case 402:
 		case 429: {
 			if (!isCreditsExhausted(status, body)) {
+				if (status === 402) return `Payment required. Check the plan at ${IMAGE_GENERATION_PLANS_URL}`;
 				return 'Too many requests. Wait a moment and retry.';
 			}
 			const quota = body?.limits?.addons_quota?.[0];
