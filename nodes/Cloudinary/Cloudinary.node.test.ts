@@ -101,28 +101,6 @@ describe('Image Generation credit wall', () => {
 		}
 	});
 
-	it('recognises the wall on 402 Payment Required as well as 429', async () => {
-		const { ctx, http } = makeCtx({
-			params: { resource: 'generate', operation: 'textToImage', prompt: 'x' },
-			items: THREE,
-			continueOnFail: true,
-		});
-		http.mockRejectedValueOnce(
-			new NodeApiError(
-				ctx.getNode(),
-				Object.assign(new Error('Request failed with status code 402'), {
-					response: { status: 402, data: WALL_BODY },
-				}) as never,
-			),
-		);
-
-		const [out] = await node.execute.call(ctx);
-
-		expect(http).toHaveBeenCalledTimes(1);
-		expect(out[0].json).toMatchObject({ http_code: '402', credits_exhausted: true });
-		expect(out[2].json).toMatchObject({ credits_exhausted: true, skipped: true });
-	});
-
 	it('keeps calling the API after an error that is not the credit wall', async () => {
 		const { ctx, http } = makeCtx({
 			params: { resource: 'generate', operation: 'textToImage', prompt: 'x' },

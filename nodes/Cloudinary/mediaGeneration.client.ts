@@ -407,15 +407,15 @@ export const IMAGE_GENERATION_PLANS_URL = 'https://console.cloudinary.com/app/im
 
 /**
  * True when a response is the credit wall rather than a transient failure. Keyed on
- * the code first, so it holds whichever status the service sends it with: 429 today,
- * 402 Payment Required if the service moves the wall off the retry-later status.
+ * the code first, so it holds at any status; the quota fallback covers a 429 body
+ * without the code.
  */
 export const isCreditsExhausted = (
 	status: number | undefined,
 	body: MediaGenerationErrorResponse | undefined,
 ): boolean =>
 	body?.error?.code === CREDITS_EXHAUSTED_CODE ||
-	((status === 429 || status === 402) &&
+	(status === 429 &&
 		(body?.limits?.addons_quota ?? []).some((q) => q?.remaining === 0));
 
 /**
@@ -428,6 +428,8 @@ export interface MediaGenerationErrorDetails {
 	request_id?: string;
 	notices?: Notices;
 	credits_exhausted: boolean;
+	/** The status the wall arrived with, so skipped items report the same one. */
+	http_code?: string;
 }
 
 /** Actionable next step per status, for the error's description. */
@@ -442,10 +444,8 @@ const hintFor = (
 			return 'The account may not have the Image Generation add-on enabled, or the credential lacks read permission on a reference asset.';
 		case 404:
 			return 'The task or reference asset was not found. Task IDs expire; reference assets must exist in this product environment.';
-		case 402:
 		case 429: {
 			if (!isCreditsExhausted(status, body)) {
-				if (status === 402) return `Payment required. Check the plan at ${IMAGE_GENERATION_PLANS_URL}`;
 				return 'Too many requests. Wait a moment and retry.';
 			}
 			const quota = body?.limits?.addons_quota?.[0];
@@ -517,12 +517,14 @@ export const creditsExhaustedDetails = (
 	const details = (error as NodeApiError | undefined)?.context?.mediaGeneration as
 		| MediaGenerationErrorDetails
 		| undefined;
-	return details?.credits_exhausted ? details : undefined;
+	if (!details?.credits_exhausted) return undefined;
+	const httpCode = (error as NodeApiError).httpCode;
+	return httpCode ? { ...details, http_code: httpCode } : details;
 };
 
 /**
  * The error for an item skipped because an earlier item in the same execution hit the
- * credit wall. No request is sent: the answer would be the same 429, and each wasted
+ * credit wall. No request is sent: the answer would be the same error, and each wasted
  * call is one more failed run. Carries the same details, plus
  * `skipped: true`, so Continue On Fail output reads the same either way.
  */
@@ -540,7 +542,7 @@ export const creditsExhaustedSkipError = (
 			description:
 				'Skipped without calling the API: an earlier item in this run hit the credit wall. ' +
 				`Add credits or change plan at ${IMAGE_GENERATION_PLANS_URL}`,
-			httpCode: '429',
+			...(prior.http_code ? { httpCode: prior.http_code } : {}),
 			itemIndex: i,
 		},
 	);
