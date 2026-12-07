@@ -1,6 +1,7 @@
 import {
 	INodeType,
 	INodeTypeDescription,
+	IDataObject,
 	IExecuteFunctions,
 	INodeExecutionData,
 	JsonObject,
@@ -9,6 +10,11 @@ import {
 	NodeOperationError,
 } from 'n8n-workflow';
 import { cloudinaryProperties } from './descriptions';
+import {
+	MediaGenerationErrorDetails,
+	creditsExhaustedDetails,
+	creditsExhaustedSkipError,
+} from './mediaGeneration.client';
 import { operationHandlers } from './operations';
 import { CREDENTIAL_TYPE, CloudinaryCredentials } from './operations/types';
 
@@ -59,10 +65,20 @@ export class Cloudinary implements INodeType {
 			secureDistribution: (credentials.secureDistribution as string) ?? '',
 		};
 
+		// Set once an item hits the Image Generation credit wall (429 MG_00602). Later
+		// generate items in the same run fail the same way without a request — the
+		// answer cannot change mid-run. Only reachable under Continue On Fail; without
+		// it the first error already ends the execution.
+		let creditsExhausted: MediaGenerationErrorDetails | undefined;
+
 		for (let i = 0; i < items.length; i++) {
 			try {
 				const resource = this.getNodeParameter('resource', i) as string;
 				const operation = this.getNodeParameter('operation', i) as string;
+
+				if (creditsExhausted && CREDIT_CONSUMING_OPERATIONS.has(`${resource}:${operation}`)) {
+					throw creditsExhaustedSkipError(this, i, creditsExhausted);
+				}
 
 				const handler = operationHandlers[`${resource}:${operation}`];
 				if (!handler) {
@@ -78,13 +94,9 @@ export class Cloudinary implements INodeType {
 					returnData.push({ json, pairedItem: i });
 				}
 			} catch (error) {
+				creditsExhausted = creditsExhaustedDetails(error) ?? creditsExhausted;
 				if (this.continueOnFail()) {
-					returnData.push({
-						json: {
-							error: error.message,
-						},
-						pairedItem: i,
-					});
+					returnData.push({ json: errorItemJson(error), pairedItem: i });
 					continue;
 				}
 				// Both constructors pass an already-wrapped error of their own type
@@ -99,3 +111,23 @@ export class Cloudinary implements INodeType {
 		return [returnData];
 	}
 }
+
+/** Operations that spend Image Generation credits (polling a task does not). */
+const CREDIT_CONSUMING_OPERATIONS = new Set(['generate:textToImage', 'generate:imageToImage']);
+
+/**
+ * The item emitted for a failed input under Continue On Fail. `error` (the message) is
+ * what it always was; the rest is additive, present only when known, so a workflow can
+ * route on it — e.g. an IF on `credits_exhausted` that alerts someone instead of a
+ * schedule failing silently every hour.
+ */
+export const errorItemJson = (error: any): IDataObject => {
+	const json: IDataObject = { error: error?.message };
+	if (error instanceof NodeApiError) {
+		if (error.description) json.description = error.description;
+		if (error.httpCode) json.http_code = error.httpCode;
+		const details = error.context?.mediaGeneration as IDataObject | undefined;
+		if (details) Object.assign(json, details);
+	}
+	return json;
+};
